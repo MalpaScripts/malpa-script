@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Universal Hub v3.0 — Modular Loader
--- Repo: MalpaScripts/malpa-script-private (branch: main)
+-- Repo: MalpaScripts/malpa-script (branch: main)
 -- ============================================================================
 
 if type(game) ~= "userdata" and type(game) ~= "table" then
@@ -29,7 +29,7 @@ local APP = {
     ConfigDir = "MalpaScripts/UniversalHub",
     SharePrefix = "UHUB1:",
     RepoOwner = "MalpaScripts",
-    RepoName = "malpa-script-private",
+    RepoName = "malpa-script",
     Branch = (type(env.MalpaBranch) == "string" and env.MalpaBranch ~= "") and env.MalpaBranch or "main",
     FluentUrl = "https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua",
 }
@@ -115,10 +115,10 @@ local Flags = {
     StrictModules = userFlags.StrictModules == true,
 }
 
--- ===== 4. HTTP / ЗАГРУЗЧИК С ЗАЩИТОЙ ОТ КЭША И AUTH =====
+-- ===== 4. HTTP / ЗАГРУЗЧИК (ПУБЛИЧНОЕ РЕПО + ЗАЩИТА ОТ КЭША) =====
 local requestCounter = 0
 
-local function resolveAuthHeader()
+local function resolveOptionalAuthHeader()
     local raw = env.MalpaAuth or env.MalpaToken
     if type(raw) ~= "string" then return nil end
     raw = raw:gsub("^%s+", ""):gsub("%s+$", "")
@@ -150,7 +150,7 @@ local function validateResponseBody(body, label)
         return nil, label .. ": пустой ответ"
     end
     if body:match("^%s*<") then
-        return nil, label .. ": вместо Lua получен HTML (проверь URL или доступ к приватному репо)"
+        return nil, label .. ": вместо Lua получен HTML (проверь URL или ветку репозитория)"
     end
     if body:match("^%s*404%s*:") or body == "404: Not Found" then
         return nil, label .. ": HTTP 404 (файл не найден)"
@@ -163,8 +163,9 @@ end
 
 local function fetch(pathOrUrl, isAbsolute)
     local url = buildRawUrl(pathOrUrl, isAbsolute)
-    local authHeader = not isAbsolute and resolveAuthHeader() or nil
+    local authHeader = not isAbsolute and resolveOptionalAuthHeader() or nil
     local reqFn = (syn and syn.request) or request or http_request or (http and http.request)
+    local reqErr = nil
 
     if type(reqFn) == "function" then
         local headers = {
@@ -180,25 +181,27 @@ local function fetch(pathOrUrl, isAbsolute)
             Method = "GET",
             Headers = headers,
         })
-        if not ok then
-            return nil, string.format("request(%s) error: %s", tostring(pathOrUrl), tostring(res))
+        if ok and type(res) == "table" then
+            if type(res.StatusCode) ~= "number" or (res.StatusCode >= 200 and res.StatusCode < 300) then
+                local validBody, vErr = validateResponseBody(res.Body, tostring(pathOrUrl))
+                if validBody then return validBody end
+                reqErr = vErr
+            else
+                reqErr = string.format("HTTP %d для %s", res.StatusCode, tostring(pathOrUrl))
+            end
+        else
+            reqErr = string.format("request(%s) error: %s", tostring(pathOrUrl), tostring(res))
         end
-        if type(res) ~= "table" then
-            return nil, string.format("request(%s): некорректный ответ", tostring(pathOrUrl))
-        end
-        if type(res.StatusCode) == "number" and (res.StatusCode < 200 or res.StatusCode >= 300) then
-            return nil, string.format("HTTP %d для %s", res.StatusCode, tostring(pathOrUrl))
-        end
-        return validateResponseBody(res.Body, tostring(pathOrUrl))
-    end
 
-    if authHeader then
-        return nil, string.format("Для приватного репо (%s) требуется executor request/http_request с заголовками", tostring(pathOrUrl))
+        -- Если токен не задан (публичный репозиторий), пробуем обычный game:HttpGet как резервный путь
+        if authHeader then
+            return nil, reqErr
+        end
     end
 
     local ok, body = pcall(function() return game:HttpGet(url) end)
     if not ok then
-        return nil, string.format("HttpGet(%s) error: %s", tostring(pathOrUrl), tostring(body))
+        return nil, reqErr or string.format("HttpGet(%s) error: %s", tostring(pathOrUrl), tostring(body))
     end
     return validateResponseBody(body, tostring(pathOrUrl))
 end
@@ -269,6 +272,9 @@ local ctx = {
 
 local function stateGet(key, fallback)
     local bus = ctx.StateBus
+    if type(bus) == "table" and type(bus.Get) ~= "function" then
+        return fallback
+    end
     if type(bus) == "table" and type(bus.Get) == "function" then
         return bus:Get(key, fallback)
     end
